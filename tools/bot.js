@@ -21,13 +21,14 @@ function heroTurn(G, rng) {
   const s = R.heroStats(G);
   if (G.hero.hp < s.maxHp * 0.4) { const w = G.wares.find(c => c.key === 'draught'); if (w) R.useWare(G, w.id, rng); }
   const near = () => R.living(G).sort((a, b) => dist(a, G.pos) - dist(b, G.pos))[0];
-  // walk toward the nearest foe until it is in reach
-  if (!R.foesInReach(G).length && near()) {
+  // walk toward the nearest foe until it is in reach; step out of fire and off mortar marks
+  const hot = n => (R.hazardAt(G, n.x, n.y) ? 50 : 0);
+  if ((!R.foesInReach(G).length || hot(G.pos)) && near()) {
     const nodes = R.heroMoves(G);
     let best = null;
     for (const n of nodes.values()) {
       const inR = R.living(G).some(f => R.inReach(G, n, f, R.heroReach(G)));
-      const sc = (inR ? -100 : 0) + dist(n, near()) + n.cost * 0.01;
+      const sc = (inR ? -100 : 0) + dist(n, near()) + n.cost * 0.01 + hot(n);
       if (!best || sc < best.sc) best = { ...n, sc };
     }
     if (best && (best.x !== G.pos.x || best.y !== G.pos.y)) R.moveHero(G, best.x, best.y, rng);

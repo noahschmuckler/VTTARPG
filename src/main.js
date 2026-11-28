@@ -96,6 +96,16 @@ function loadSave() {
   try { const s = JSON.parse(localStorage.getItem(SAVE) || 'null'); return s?.G?.party?.length ? s : null; } catch { return null; }
 }
 function clearSave() { try { localStorage.removeItem(SAVE); } catch { /* ignore */ } }
+// The deepest any party has gone in the Deep, kept across runs: { floors, party, at }.
+const DEEP_BEST = 'delvers-descent-deep-best';
+function deepBest() { try { return JSON.parse(localStorage.getItem(DEEP_BEST) || 'null'); } catch { return null; } }
+function recordDeep() {
+  const floors = R.deepCleared(G), was = deepBest();
+  if (!floors || (was && was.floors >= floors)) return false;
+  try { localStorage.setItem(DEEP_BEST, JSON.stringify({ floors, party: G.party.map(h => R.CLASSES[h.cls].name).join(', '), at: Date.now() })); } catch { /* ignore */ }
+  return true;
+}
+const whereText = g => (g.deep ? `The Deep, floor ${g.deep.floor}` : g.stage === 'victory' ? 'the Gate is shut' : g.adv.acts[g.act]?.name || '');
 
 // ================================================================== modal helpers
 function modal(html, { narrow = false, onClose = null } = {}) {
@@ -137,7 +147,7 @@ let picks = ['ironclad', 'ranger', 'runepriest'];
 const partyLabel = list => list.map(c => `${R.DEFAULT_NAMES[c]} the ${R.CLASSES[c].name}`).join(', ');
 function titleScreen() {
   $('#hud').hidden = true;
-  const saved = loadSave();
+  const saved = loadSave(), best = deepBest();
   const cards = Object.entries(R.CLASSES).map(([k, C]) => `
     <div class="cls" data-cls="${k}">
       <div class="badge"></div>
@@ -154,7 +164,8 @@ function titleScreen() {
     <p class="pick-help">Tap callings to add them to your party (1 to ${R.SOLO.maxParty}); tap again to remove. You control every hero.</p>
     <div class="classes">${cards}</div>
     <div class="name-row"><span id="partyNames"></span><button class="primary" id="go">Begin the descent</button></div>
-    <div class="btnrow" style="justify-content:center">${saved ? `<button id="cont">Continue: ${esc(savedParty)} (${esc(saved.G.adv.acts[saved.G.act]?.name || '')})</button>` : ''}<button id="howto">How to play</button><button id="tForum">💬 Bugs, ideas & feedback</button></div>
+    <div class="btnrow" style="justify-content:center">${saved ? `<button id="cont">Continue: ${esc(savedParty)} (${esc(whereText(saved.G))})</button>` : ''}<button id="howto">How to play</button><button id="tForum">💬 Bugs, ideas & feedback</button></div>
+    ${best ? `<div class="deepbest">Deepest descent: <b>${best.floors} floor${best.floors === 1 ? '' : 's'}</b> of the Deep (${esc(best.party)})</div>` : ''}
     <div class="credits">Art: Kenney (CC0); heroes from the Flare game by Clint Bellanger and contributors (CC-BY-SA 3.0); monster renders by johndh, Wciow and ryan.dansie on OpenGameArt (CC0 / CC-BY-SA 3.0). Rules: Delvers' Ledger. See CREDITS.md.</div>
   </div>`);
   const show = () => {
@@ -220,6 +231,11 @@ function enterScene() {
 }
 async function afterStage() {
   if (G.stage === 'dead') return died();
+  if (G.deep && (G.stage === 'next' || G.stage === 'camp')) { // a floor of the Deep is behind the party
+    if (recordDeep()) toast('A new record', `${R.deepCleared(G)} floor${R.deepCleared(G) === 1 ? '' : 's'} of the Deep`);
+    save();
+    return G.stage === 'camp' ? camp() : beginScene();
+  }
   if (G.stage === 'next' || G.stage === 'camp' || G.stage === 'victory') {
     const prevAct = G.stage === 'camp' ? G.act - 1 : G.act;
     const prevScene = G.stage === 'next' ? G.scene - 1 : G.adv.acts[prevAct].scenes.length - 1;
@@ -231,25 +247,49 @@ async function afterStage() {
     return beginScene();
   }
 }
+const again = () => { $('#modal').hidden = true; R.retryScene(G, rng); G.fx = G.fx.filter(e => e.t !== 'spawn' && e.t !== 'log'); save(); enterScene(); };
 function died() {
   refresh();
   const who = G.party.length > 1 ? `${G.party.map(h => h.name).join(', ')} lie still` : `${G.hero.name} lies still`;
+  if (G.deep) { // the Deep: rising again costs Favour, and when the party can't pay the descent is over
+    const cost = R.riseCost(G), can = R.canRise(G);
+    const p = modal(`<h2>${G.party.length > 1 ? 'The party has fallen' : 'You have fallen'}</h2><div class="narr">${esc(who)} on floor ${G.deep.floor} of the Deep. The Rakshasa leans out of the dark with his ledger open. “I can put you back on your feet. For a price, and the price goes up.”</div>
+      <p class="dim">You hold ${G.favour || 0} ✦ Favour. ${can ? `Rising again restarts this floor; the next time will cost ${cost * 2} ✦.` : `Rising again would cost ${cost} ✦.`}</p>
+      <div class="btnrow"><button id="endrun">End the descent</button><button class="primary" id="retry" ${can ? '' : 'disabled'}>Rise again (${cost} ✦)</button></div>`, { narrow: true });
+    p.querySelector('#retry').onclick = again;
+    p.querySelector('#endrun').onclick = deepOver;
+    return;
+  }
   const p = modal(`<h2>${G.party.length > 1 ? 'The party has fallen' : 'You have fallen'}</h2><div class="narr">${esc(who)} on the cold stones of ${esc(R.sceneDef(G)?.name || 'the deep')}. But the Ledger does not close an account so easily…</div>
     <div class="btnrow"><button id="newrun">New run</button><button class="primary" id="retry">Rise again (retry the scene)</button></div>`, { narrow: true });
-  p.querySelector('#retry').onclick = () => { $('#modal').hidden = true; R.retryScene(G, rng); G.fx = G.fx.filter(e => e.t !== 'spawn' && e.t !== 'log'); save(); enterScene(); };
+  p.querySelector('#retry').onclick = again;
   p.querySelector('#newrun').onclick = () => { clearSave(); titleScreen(); };
 }
-function victory() {
+function tallies() {
   const t = {};
   for (const h of G.party) for (const [k, v] of Object.entries(h.tally || {})) t[k] = (t[k] || 0) + v;
+  return `<div class="statgrid" style="max-width:320px"><span>Scenes cleared</span><span>${G.stats.scenes}</span><span>Rounds fought</span><span>${G.stats.rounds}</span><span>Minions slain</span><span>${t.minion || 0}</span><span>Elites slain</span><span>${t.elite || 0}</span><span>Bosses slain</span><span>${t.boss || 0}</span></div>`;
+}
+// The descent into the Deep is over: how far the party got, and the record.
+function deepOver() {
+  recordDeep();
+  const floors = R.deepCleared(G), best = deepBest();
+  const names = G.party.map(h => `${h.name} the ${R.CLASSES[h.cls].name}`).join(', ');
+  const p = modal(`<h2>The Deep keeps them</h2><div class="narr">${esc(names)} cleared <b>${floors} floor${floors === 1 ? '' : 's'}</b> of the Deep and fell on floor ${G.deep.floor}.${best && best.floors > floors ? ` The record stands at ${best.floors} (${esc(best.party)}).` : floors ? ' No party has gone deeper.' : ''}</div>
+    ${tallies()}<div class="btnrow"><button class="primary" id="again">Another descent</button></div>`, { narrow: true });
+  clearSave();
+  p.querySelector('#again').onclick = () => { G = null; view.G = null; titleScreen(); };
+}
+function victory() {
   const names = G.party.map(h => `${h.name} the ${R.CLASSES[h.cls].name}`).join(', ');
   const p = modal(`<h2>The Eighth Gate is shut</h2><div class="narr">${esc(names)} walked into the dark${G.party.length > 1 ? ' together' : ' alone'} and came back out.</div>
-    <div class="statgrid" style="max-width:320px"><span>Scenes cleared</span><span>${G.stats.scenes}</span><span>Rounds fought</span><span>${G.stats.rounds}</span><span>Minions slain</span><span>${t.minion || 0}</span><span>Elites slain</span><span>${t.elite || 0}</span><span>Bosses slain</span><span>${t.boss || 0}</span></div>
-    <div class="btnrow"><button class="primary" id="again">Another descent</button></div>`, { narrow: true });
-  clearSave();
-  p.querySelector('#again').onclick = () => titleScreen();
+    ${tallies()}
+    <div class="narr">The stair does not end at the Gate. <b>The Deep</b> lies below it: endless floors, each harder than the last, with elites and bosses that roll their own affixes. Take this party and its gear down and see how far you get.</div>
+    <div class="btnrow"><button id="again">Another descent</button><button class="primary" id="deep">Descend into the Deep</button></div>`, { narrow: true });
+  save();
+  p.querySelector('#again').onclick = () => { clearSave(); titleScreen(); };
+  p.querySelector('#deep').onclick = () => { R.enterDeep(G); $('#modal').hidden = true; save(); beginScene(); };
 }
-
 // ================================================================== acting
 async function act(fn, { quiet = false } = {}) {
   if (busy || !G) return;
@@ -546,7 +586,10 @@ function updateHighlights() {
       hl.path = new Set(path.slice(1).map(p => key(p.x, p.y)));
       const blows = R.freeBlowsOn(G, path);
       hl.pathDanger = new Set(blows.map(b => key(path[b.at + 1].x, path[b.at + 1].y)));
-      note(blows.length ? `⚠ ${blows.length} free blow${blows.length > 1 ? 's' : ''} (breaking away)` : `Move ${nodes.get(key(hover.x, hover.y)).cost}`, blows.length ? 'warn' : '');
+      const fire = G.cleared ? 0 : R.fireOn(G, path);
+      if (fire) for (const c of path.slice(1)) if (R.hazardAt(G, c.x, c.y, 'fire')) hl.pathDanger.add(key(c.x, c.y));
+      const warn = [blows.length && `${blows.length} free blow${blows.length > 1 ? 's' : ''} (breaking away)`, fire && `${fire} burning square${fire > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+      note(warn ? `⚠ ${warn}` : `Move ${nodes.get(key(hover.x, hover.y)).cost}`, warn ? 'warn' : '');
     }
   }
   hl.hover = hover && { ...hover };
@@ -625,8 +668,8 @@ function intentFor(t) {
   if (G.cleared && t.x === G.map.exit.x && t.y === G.map.exit.y) return 'Descend the stair';
   const n = R.heroMoves(G).get(key(t.x, t.y));
   if (n && n.cost) {
-    const blows = R.freeBlowsOn(G, pathTo(R.heroMoves(G), t.x, t.y)).length;
-    return `Move here${G.cleared ? '' : ` (${n.cost})`}${blows ? ` ⚠ ${blows} free blow${blows > 1 ? 's' : ''}` : ''}`;
+    const path = pathTo(R.heroMoves(G), t.x, t.y), blows = R.freeBlowsOn(G, path).length, fire = G.cleared ? 0 : R.fireOn(G, path);
+    return `Move here${G.cleared ? '' : ` (${n.cost})`}${blows ? ` ⚠ ${blows} free blow${blows > 1 ? 's' : ''}` : ''}${fire ? ` 🔥 ${fire} burning` : ''}`;
   }
   return null;
 }
@@ -1029,7 +1072,7 @@ function camp(tab = 'sell', line = pickLine(LINES.open, rng)) {
   if (tab === 'wares') body = `<div class="shop">${Object.entries(R.CONSUMABLES).map(([k, C]) => `<div class="ware">${consumableSVG(k, 44)}<div><b>${esc(C.name)}</b>${esc(C.text)}</div><button data-ware="${k}" ${(G.favour || 0) < C.cost ? 'disabled' : ''}>${C.cost} ✦</button></div>`).join('')}</div><p class="dim">Wares go in the party's pouch: free to use in a fight, one per hero per turn. You carry ${G.wares.length}.</p>`;
   if (tab === 'crown') body = crownHTML();
   const p = modal(`<div class="rak"><img src="assets/rakshasa-face.jpg" alt="The Rakshasa"><div><h2>The Rakshasa's Rug</h2><div class="line">“${esc(line)}”</div><div class="dim" style="margin-top:4px">You rest by his lamp: ${G.party.length > 1 ? 'the party is' : 'health'} restored. Favour: <b style="color:var(--brass2)">${G.favour || 0} ✦</b></div></div></div>
-    <div class="tabs">${tabs}<span style="flex:1"></span><button id="campInv">🎒 Gear</button><button class="primary" id="campGo">Onward: ${esc(G.adv.acts[G.act].name)}</button></div>${body}`);
+    <div class="tabs">${tabs}<span style="flex:1"></span><button id="campInv">🎒 Gear</button><button class="primary" id="campGo">Onward: ${esc(G.deep ? `floor ${G.deep.floor} of the Deep` : G.adv.acts[G.act].name)}</button></div>${body}`);
   p.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => camp(b.dataset.tab, line));
   p.querySelector('#campGo').onclick = () => { R.leaveCamp(G); $('#modal').hidden = true; save(); toast('The Rakshasa', pickLine(LINES.close, rng)); beginScene(); };
   p.querySelector('#campInv').onclick = () => { $('#modal').onClose = null; if (G.party.length > 1) armory(null); else inventory(campWho); $('#modal').onClose = () => camp(tab, line); };
@@ -1102,7 +1145,9 @@ function help(after) {
     <h3>The Runepriest</h3><p><b>Runebrand</b>: every foe the Runepriest damages is branded until the end of the round, and any other hero attacking with a branded foe in reach rolls +1 die. <b>Reactions</b> cost energy but not his action, work outside his turn and once each per round: on another hero's turn, the ᛟ row offers <b>Rune of Mending</b> (25: heal an ally below a third of their health by 15%) and <b>Rune of Haste</b> (30: their next attack rolls +1 die). <b>Hammer of the Deep</b> has three modes, 40 energy each: <b>Strike</b> (one foe: hits, knockback, pin), <b>Slam</b> (every foe beside him) and <b>Throw</b> (roll his dice +2, then tap foes in order and the hammer flies through them, never the same foe twice in a row). Thunderforge pieces strengthen it with chain-lightning minion hits, more throw dice and harder throw crits. <b>Rune of Recall</b> lands in a burst that hits every foe beside him. <b>Rune of Turning</b> (20) is armed by default and fires by itself when a foe's blows are about to land hard on an ally: every die that hit is rerolled once.</p>
     <h3>Chasms</h3><p>A Slam can hurl you into a chasm: a fall costs 10% of your health and foes lose you. Climbing out is your action: d6 4+, with +1 for each failed try. Minions pushed into a chasm are gone; elites climb out hurt.</p>
     <h3>Waves and scenes</h3><p>Each scene comes from the Delvers' Ledger adventure planner: skirmishes, swarms, elite packs, gauntlets and bosses, sized to your gear when each act began. Reinforcements arrive at the end of later rounds. Clear every foe and the turns stop: walk freely, open the chests (gold beacons) and take the glowing spiral stair in the west wall; the buttons at the bottom walk you there. Between acts the Rakshasa buys your spare gear for Favour and sells boons and wares.</p>
-    <h3>Foe abilities</h3>${foes}
+    <h3>Elite affixes</h3><p>From Act II on, every elite rolls one <b>affix</b> of its own on top of its abilities, and it shows in its name ("Molten Orc Brute") and as icons over its head; tap the foe to read them. <b>Fire</b> (orange squares) burns a hero who steps onto it or ends the round on it; a <b>mortar mark</b> (red rings) explodes at the next End round, so walk off it. Both are gone once the scene is clear. The affixes are listed with the other foe abilities below.</p>
+    <h3>The Deep</h3><p>Shut the Eighth Gate and the stair goes on: <b>Descend into the Deep</b> with the same party and gear. Each floor is one fight on a new map with a new mix of foes, sized against your party as it entered the Deep and ${Math.round((R.DEEP.growth - 1) * 100)}% harder than the floor before; the loot improves more slowly than that, so sooner or later the Deep wins. Elites carry 1 affix, 2 from floor 4 and 3 from floor 10; every ${R.DEEP.bossEvery}th floor is a boss with one more, and the Rakshasa's rug beyond it. If the whole party falls, the Rakshasa will put you back at the start of the floor for <b>Favour</b>: ${R.DEEP.rise} ✦ the first time, doubling each time (restarting a floor from the menu costs the same). When you can't or won't pay, the descent ends, and your deepest descent is kept on the title screen.</p>
+    <h3>Foe abilities and affixes</h3>${foes}
     <h3>Keys</h3><p><kbd>A</kbd> attack · <kbd>S</kbd> sprint · <kbd>1</kbd>–<kbd>9</kbd> powers · <kbd>E</kbd>/<kbd>Enter</kbd> end round · <kbd>Tab</kbd> next hero · <kbd>I</kbd> gear (party gear for a party) · <kbd>C</kbd> centre · arrows or drag to pan · wheel to zoom · <kbd>Esc</kbd>/right-click cancels.</p>
     <h3>On a phone</h3><p>Tap a square or foe to select it: the path, any free blows and the foe's details show, with a button to confirm. Tap it again (or the button) to do it. Banked hits are spent with a single tap on a foe in reach. Drag to pan, pinch to zoom.</p>
     </div><div class="credits">Art: Kenney "Isometric Miniature Dungeon" (CC0) · heroes from the Flare game by Clint Bellanger and contributors (CC-BY-SA 3.0) · Flare-format monster renders from OpenGameArt: orcs, spiders and werebear by johndh and Wciow (CC-BY-SA 3.0), slime and demon by ryan.dansie (CC0 / CC-BY-SA 3.0) · Rakshasa portrait from Delvers' Ledger · cliffs, effects, dice and cards drawn in code.</div>`, { onClose: after });
@@ -1110,13 +1155,13 @@ function help(after) {
 }
 function menu() {
   const p = modal(`<button class="close">✕</button><h2>Menu</h2><div class="btnrow" style="justify-content:flex-start">
-    <button id="mHelp">How to play</button><button id="mBug">🐞 Report a bug</button><button id="mForum">💬 Playtest forum</button><button id="mRetry">Restart this scene</button><button id="mTitle" class="danger">Abandon run</button></div>
+    <button id="mHelp">How to play</button><button id="mBug">🐞 Report a bug</button><button id="mForum">💬 Playtest forum</button><button id="mRetry" ${R.canRise(G) ? '' : 'disabled'}>${G.deep ? `Restart this floor (${R.riseCost(G)} ✦)` : 'Restart this scene'}</button><button id="mTitle" class="danger">Abandon run</button></div>
     <p class="dim">Your run is saved in this browser after every action. Build ${esc(BUILD)}.</p>`, { narrow: true });
   p.querySelector('.close').onclick = closeModal;
   p.querySelector('#mHelp').onclick = () => help();
   p.querySelector('#mBug').onclick = () => forum({ kind: 'new', preset: 'bug' });
   p.querySelector('#mForum').onclick = () => forum({ kind: 'list' });
-  p.querySelector('#mRetry').onclick = () => { $('#modal').hidden = true; R.retryScene(G, rng); G.fx = G.fx.filter(e => e.t !== 'spawn' && e.t !== 'log'); save(); enterScene(); };
+  p.querySelector('#mRetry').onclick = again;
   p.querySelector('#mTitle').onclick = () => { if (confirm('Abandon this run? Your party will be lost.')) { clearSave(); G = null; view.G = null; titleScreen(); } };
 }
 

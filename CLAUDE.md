@@ -9,6 +9,10 @@
   already does these itself (powersOf, hammerPower, the 'recall' case), so drop its copies or skip the ledger's.
 - Parties: `G.party` holds the heroes; `G.hero/pos/turn/strike/pit/hidden` are accessors onto the active one (`bindParty`,
   call it again after loading a save). Effects on another hero go through `withHero`. Hero fx ids are `h0`…`h3`.
+- The Deep and elite affixes are VTTARPG-only (not in the ledger): `src/game/deep.js` holds the affix table, the tuning
+  (`DEEP`) and the floor generator; `rules.js` merges the affixes into `FOE_ABILITIES` and runs them. In the Deep `G.deep`
+  is set and `G.adv` is rebuilt each floor as a one-scene adventure, so `G.act`/`G.scene` stay 0. Ground hazards live in
+  `G.hazards`. Check the curve with `node tools/sim.js 20 all deep`.
 - `src/game/rules.js` is pure: no DOM. Everything visible goes through `G.fx`; `src/main.js` plays it via `View.play`.
 - When a mechanic changes, update the in-game help (`help()` in `src/main.js`) and the table in `README.md`.
 - Sprites: rebuild with `python3 -I tools/build_assets.py <kenney pack dir> <flare sheets dir> assets`

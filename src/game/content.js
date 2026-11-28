@@ -15,7 +15,8 @@ export const ROSTER = {
   'Gate Demon': { sprite: 'demon', move: 4, reach: 1, scale: 2.1, fly: true },
   'Imp': { sprite: 'demon', move: 6, reach: 1, scale: 0.95, fly: true },
 };
-export const rosterFor = name => ROSTER[name] || ROSTER['Orc Grunt'];
+// An affixed foe keeps its kind at the end of its name ("Molten Orc Brute").
+export const rosterFor = name => ROSTER[name] || ROSTER[Object.keys(ROSTER).find(k => String(name).endsWith(k))] || ROSTER['Orc Grunt'];
 
 const F = (name, abilities = [], ability = '', extra = {}) => ({ name, abilities, ability, ...extra });
 

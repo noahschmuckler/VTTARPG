@@ -8,6 +8,7 @@ and eleven scenes to the Eighth Gate.
 npm start      # http://localhost:8790  (any static server works; there is no build step)
 npm test       # rules tests, including a bot that clears Act I with every calling
 npm run sim    # balance sim: the bot plays the whole campaign with each calling and several parties
+               # (node tools/sim.js 20 all deep: winners go on into the Deep; reports floors cleared)
 npm run deploy # Cloudflare Worker: https://delvers-descent.noah-schmuckler.workers.dev
 ```
 
@@ -36,6 +37,8 @@ The game imports the tabletop engine unchanged (`src/ledger/` is a copy of `ttar
 | Foe abilities | Enrage, Stoneskin, Call the Horde, Summoner, Regenerate, Sweeping Blows, Energy Leech, Thick Hide, Slam (hurls you, maybe into a chasm), Death Throes. |
 | Adventure planner | `planScene` sizes every scene (skirmish, swarm, elite pack, gauntlet, boss) against the hero as each act began, with waves of reinforcements. |
 | The Rakshasa | Between acts: sell gear for Favour, buy boons and wares, play Three-Card Crown. |
+| Elite affixes | Not in the Ledger: from Act II on every campaign elite rolls one grid affix (and gives up 20% of its health for it), shown in its name and as icons. Molten (burning trail and death burst), Mortar (marks the farthest hero's square; explodes next End round), Teleporter, Jailer (no walking next round unless you Sprint), Shielding (covers foes within 2), Vampiric, Swift, Juggernaut (can't be pushed, pulled or pinned). Data in `src/game/deep.js`, behaviour in `rules.js`. |
+| The Deep | Not in the Ledger: after the Gatekeeper, **Descend into the Deep** with the same party. One fight per floor on a random map with random foes; pressure ×1.15 per floor against the party as it entered (minion counts stop growing at pressure 1.4; big foes and minion damage carry the rest), loot improving more slowly. Elites carry 1 affix (2 from floor 4, 3 from floor 10) drawn from the grid affixes and the ledger's abilities; every 5th floor is a boss with one more, then the Rakshasa's camp. A fallen party rises again for Favour (3, doubling); otherwise the descent ends. The deepest descent is kept in the browser and shown on the title screen. |
 
 Grid adaptations (all in `src/game/rules.js`, `SOLO` and `SPECS`): minion counts are boosted for a grid (more for a lone
 hero), a lone hero's foes hit a little softer, Rune of Recall can also swap with a foe, and the party catches its breath
@@ -61,6 +64,7 @@ src/game/rules.js           solo tactics rules (pure; pushes effects to G.fx)
 src/game/grid.js            squares, paths, reach, line of sight, seeded RNG
 src/game/mapgen.js          procedural dioramas: platforms, chasms, bridges, clutter, gates
 src/game/content.js         the solo campaign and the foe roster
+src/game/deep.js            the Deep's floor generator and the elite affixes
 src/game/render.js          isometric canvas renderer and effects
 src/game/assets.js          sprite loading, hero tints, the custom cliff texture
 src/ledger/                 the Delvers' Ledger engine (copied verbatim)

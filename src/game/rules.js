@@ -6,7 +6,7 @@
 // G.hidden are accessors onto the active hero (bindParty), so most rules read as if for one hero; anything that
 // acts on another hero (foes attacking, party heals) runs inside withHero().
 import {
-  CLASSES, ENEMY_TYPES, FOE_ABILITIES, HIDDEN_DICE, derive, powersFor, FOE_CRIT, hitOn, armorCut, ARMOR_BREAK, makeItem, randomRarity, landOn, fmt,
+  CLASSES, ENEMY_TYPES, FOE_ABILITIES as LEDGER_ABILITIES, HIDDEN_DICE, derive, powersFor, FOE_CRIT, hitOn, armorCut, ARMOR_BREAK, makeItem, randomRarity, landOn, fmt,
   setCounts, activeSynergies, SETS, SYNERGIES, CLASS_SETS, newCharacter, partyDamagePerRound, RARITY_ORDER, statsText, synergyText, SLOTS,
 } from '../ledger/engine.js';
 import { planScene, partyPower, flatIndex } from '../ledger/adventure.js';
@@ -14,11 +14,17 @@ import { CONSUMABLES, BOONS, SELL_VALUE, boonPrice, boonLocked } from '../ledger
 import { tile, dist, adjacent, standable, reachable, pathTo, pathToGoal, lineOfSight, dirFrom, key, stepCost, DIRS8, d6 } from './grid.js';
 import { generateMap } from './mapgen.js';
 import { SOLO_GATE, rosterFor } from './content.js';
+import { AFFIXES, DEEP, deepAdventure, rollAffixes, affixedName, isBossFloor } from './deep.js';
 
-export { CLASSES, FOE_ABILITIES, CONSUMABLES, BOONS, SELL_VALUE, SETS, SYNERGIES, fmt, derive, powersFor, statsText, synergyText, boonPrice, boonLocked, SLOTS };
+// Foe abilities: the ledger's, plus the grid affixes that elites roll (deep.js).
+export const FOE_ABILITIES = { ...LEDGER_ABILITIES, ...AFFIXES };
+export { AFFIXES, DEEP };
+export { CLASSES, CONSUMABLES, BOONS, SELL_VALUE, SETS, SYNERGIES, fmt, derive, powersFor, statsText, synergyText, boonPrice, boonLocked, SLOTS };
 
 // ------------------------------------------------------------------ tuning for a small party on a grid
 export const SOLO = {
+  affixAct: 1,          // campaign elites roll a grid affix from this act on (0-based: Act II)
+  affixHp: 0.8,         // … and carry this share of their planned health in exchange
   minionBoost: 2.5,     // the planner sizes minions for a table; a lone hero on a grid wants more bodies (they die to one hit)
   partyBoost: 2.0,      // the same, for a party of 2+
   waveGap: 2,           // later waves arrive at the end of round 1 + 2, 1 + 4, …
@@ -93,16 +99,18 @@ export const isLastScene = G => G.act === G.adv.acts.length - 1 && G.scene === G
 const sceneIndex = G => flatIndex(G.adv, G.act, G.scene);
 
 export function startScene(G, rng) {
+  if (G.deep && G.deep.built !== G.deep.floor) { G.adv = deepAdventure(G.deep.floor, rng); G.act = 0; G.scene = 0; G.deep.built = G.deep.floor; }
   const sc = sceneDef(G);
   G.map = generateMap(sc.arena, rng, { chests: sc.chests || 0 });
   G.foes = [];
+  G.hazards = [];
   G.round = 1;
   G.zone = null;
   G.cleared = false;
   G.stage = 'scene';
   G.active = 0;
   for (const h of G.party) {
-    Object.assign(h, { pos: null, strike: null, pit: null, hidden: null, buffs: {}, ward: 0, rune: 0, minionKills: 0 });
+    Object.assign(h, { pos: null, strike: null, pit: null, hidden: null, buffs: {}, ward: 0, rune: 0, minionKills: 0, shackled: 0 });
     if (h.hp <= 0) h.hp = Math.round(derive(h).maxHp * SOLO.revive);
     h.downed = false;
   }
@@ -110,15 +118,43 @@ export function startScene(G, rng) {
   const offs = [[0, 0], [-2, 0], [0, -2], [-2, -2]];
   G.party.forEach((h, i) => { const [dx, dy] = offs[i % 4]; h.pos = freeNear(G, { x: G.map.start.x + dx, y: G.map.start.y + dy }) || freeNear(G, G.map.start) || { ...G.map.start }; });
   const plan = planScene(G.adv, G.act, G.scene, G.anchor);
-  G.pressure = plan.pressure;
+  G.pressure = sc.depth || plan.pressure;
+  for (const sp of plan.waves.flatMap(w => w.spawns)) {
+    if (sp.etype === 'minion') continue;
+    // the Deep: past the minion cap, the big foes carry the rest of the floor's pressure
+    if (sc.scale > 1) { sp.hp = Math.round(sp.hp * sc.scale / 500) * 500; sp.damage = Math.round(sp.damage * sc.scale / 10) * 10; }
+    // the campaign: from Act II on, every elite rolls one grid affix of its own
+    if (!G.deep && G.act >= SOLO.affixAct && sp.etype === 'elite') {
+      const extra = rollAffixes(rng, 1, sp.abilities, { ledger: false });
+      sp.abilities = [...sp.abilities, ...extra]; sp.name = affixedName(sp.name, extra);
+      sp.hp = Math.round(sp.hp * SOLO.affixHp / 100) * 100; // the affix is worth some of its health
+    }
+  }
   G.waves = plan.waves.map(w => ({ due: w.at === 0 ? 0 : 1 + w.at * SOLO.waveGap, spawns: w.spawns }));
   G.checkpoint = JSON.stringify({ party: G.party, bag: G.bag, favour: G.favour, wares: G.wares, act: G.act, scene: G.scene, anchor: G.anchor, stats: G.stats });
   for (const h of G.party) h.turn = freshTurnFor(h);
   arriveWaves(G, rng, true);
-  log(G, `${sc.name}. ${plan.template}, pressure ${plan.pressure}.`, 'scene');
+  log(G, `${sc.name}. ${plan.template}, pressure ${G.pressure}.`, 'scene');
   return G;
 }
 const freshTurnFor = h => ({ move: derive(h).move, acted: null, ware: false });
+
+// ------------------------------------------------------------------ the Deep
+// After the Gatekeeper falls the party may go on down: one floor per scene, each harder than the last, sized against
+// the party as it entered. Every 5th floor is a boss with the Rakshasa's camp beyond it. A fallen party may rise again
+// for Favour (the price doubles each time); when it can't pay, the descent is over.
+export function enterDeep(G) {
+  if (G.stage !== 'victory') return err('The Gate is not shut yet');
+  for (const h of G.party) { h.downed = false; h.hp = derive(h).maxHp; }
+  G.deep = { floor: 1, built: 0, rises: 0 };
+  G.anchor = anchorFor(G);
+  G.stage = 'next';
+  return ok();
+}
+export const deepFloor = G => G.deep?.floor || 0;
+export const deepCleared = G => (G.deep ? G.deep.floor - 1 : 0); // floors behind the party
+export const riseCost = G => (G.deep ? DEEP.rise * 2 ** G.deep.rises : 0);
+export const canRise = G => !G.deep || (G.favour || 0) >= riseCost(G);
 
 // ------------------------------------------------------------------ queries used by the UI
 export const heroStats = G => derive(G.hero);
@@ -229,6 +265,8 @@ function spawnFoe(G, sp, at, rng) {
     hp: big ? sp.hp : T.hp, armor: big ? sp.armor : T.armor, damage: big ? Math.round(sp.damage * (G.party.length > 1 ? SOLO.partyThreat : SOLO.threat) / 10) * 10 : T.damage, attacks: big ? sp.attacks : T.attacks,
     abilities: big ? (sp.abilities || []).filter(k => FOE_ABILITIES[k]) : [], ability: sp.ability || '', x: at.x, y: at.y, facing: 1,
   };
+  if (!big && G.deep) f.damage = Math.round(f.damage * G.pressure / 10) * 10; // minions of the Deep hit harder floor by floor
+  if (foeHas(f, 'swift')) f.move += 3;
   f.maxHp = f.hp;
   G.foes.push(f);
   fx(G, { t: 'spawn', id: f.id });
@@ -268,6 +306,25 @@ function arriveWaves(G, rng, first = false) {
   }
 }
 const foeHas = (f, k) => (f.abilities || []).includes(k);
+// Ground hazards: G.hazards holds { x, y, kind: 'fire' | 'mortar', until, dmg, by }. Fire burns heroes who step onto it or
+// end a round on it; a mortar mark explodes at the End round it names.
+export const hazardAt = (G, x, y, kind) => (G.hazards || []).find(z => z.x === x && z.y === y && (!kind || z.kind === kind));
+function lay(G, x, y, kind, f, dmg, c) {
+  const t = tile(G.map, x, y);
+  if (!t || t.kind === 'chasm' || !standable(t)) return;
+  const z = hazardAt(G, x, y, kind);
+  if (z) { z.until = Math.max(z.until, G.round + 1); z.dmg = Math.max(z.dmg, dmg); return; }
+  (G.hazards ||= []).push({ x, y, kind, until: G.round + 1, dmg, by: f.name, ...(c ? { c } : {}) });
+}
+const burn = (G, x, y, f) => lay(G, x, y, 'fire', f, Math.round(f.damage / 2 / 10) * 10);
+// The active hero stands in fire.
+function scorch(G) {
+  const z = !G.pit && G.hero.hp > 0 && hazardAt(G, G.pos.x, G.pos.y, 'fire');
+  if (z) hurtHero(G, z.dmg, { label: 'Fire' });
+}
+// Fire a hero would walk through on this path (for the move preview).
+export const fireOn = (G, path) => path.slice(1).filter(c => hazardAt(G, c.x, c.y, 'fire')).length;
+const shielded = (G, f) => living(G).some(o => o !== f && foeHas(o, 'shielding') && dist(o, f) <= 2);
 function announce(G, f, k, extra = '') {
   const A = FOE_ABILITIES[k];
   fx(G, { t: 'ability', id: f.id, name: A.name, icon: A.icon, text: extra || A.text });
@@ -304,6 +361,10 @@ function killFoe(G, f, rng, how = '') {
     fx(G, { t: 'burst', at: { x: f.x, y: f.y }, kind: 'throes' });
     for (const h of standing(G)) withHero(G, h, () => hurtHero(G, SOLO.throes, { from: f, label: 'Death Throes' }));
   }
+  if (foeHas(f, 'molten')) {
+    fx(G, { t: 'burst', at: { x: f.x, y: f.y }, kind: 'fire' });
+    for (let y = f.y - 1; y <= f.y + 1; y++) for (let x = f.x - 1; x <= f.x + 1; x++) burn(G, x, y, f);
+  }
   if (f.type === 'elite') dropLoot(G, rng, 2, 'magic', `${f.name}'s hoard`);
   if (f.type === 'boss') dropLoot(G, rng, 4, 'rare', `${f.name}'s hoard`);
   checkCleared(G);
@@ -311,6 +372,7 @@ function killFoe(G, f, rng, how = '') {
 function checkCleared(G) {
   if (G.cleared || G.stage !== 'scene' || living(G).length || G.waves.length) return;
   G.cleared = true;
+  G.hazards = [];
   for (const h of G.party) {
     h.strike = null;
     if (h.hp <= 0) {
@@ -327,9 +389,13 @@ function checkCleared(G) {
 // A hit (or several) from the hero on a foe. Minions die to any hit.
 function hitFoe(G, f, n, rng, { crit = false, mult = 1, label = '' } = {}) {
   if (f.dead) return 0;
-  if (f.type === 'minion') { fx(G, { t: 'dmg', id: f.id, n: 1, crit, label }); killFoe(G, f, rng); return 1; }
+  const cover = shielded(G, f);
+  if (f.type === 'minion') {
+    if (cover && f.shieldRound !== G.round) { f.shieldRound = G.round; fx(G, { t: 'text', id: f.id, text: '🛡 Shielded', color: '#9fd0ff' }); return 0; }
+    fx(G, { t: 'dmg', id: f.id, n: 1, crit, label }); killFoe(G, f, rng); return 1;
+  }
   const s = derive(G.hero);
-  const dmg = Math.round(n * s.damage * (crit && !foeHas(f, 'thickhide') ? s.critMult : 1) * mult * (1 - (f.armor || 0) / 100));
+  const dmg = Math.round(n * s.damage * (crit && !foeHas(f, 'thickhide') ? s.critMult : 1) * mult * (1 - (f.armor || 0) / 100) * (cover ? 0.5 : 1));
   f.hp = Math.max(0, f.hp - dmg);
   if (G.hero.cls === 'runepriest' && dmg > 0 && !f.brand) { f.brand = G.hero.hid; fx(G, { t: 'text', id: f.id, text: 'Branded', color: '#5fd3c4' }); }
   fx(G, { t: 'dmg', id: f.id, n: dmg, crit: crit && !foeHas(f, 'thickhide'), label });
@@ -354,6 +420,8 @@ export function moveHero(G, x, y, rng) {
       freeBlow(G, f, rng);
       if (G.hero.hp <= 0) return ok();
     }
+    if (!G.cleared) scorch(G);
+    if (G.hero.hp <= 0) return ok();
   }
   return ok();
 }
@@ -682,7 +750,7 @@ export function usePower(G, keyName, target, rng) {
     case 'bulwark': {
       for (const f of living(G).filter(f => dist(f, G.pos) <= S.radius)) {
         f.taunt = G.hero.hid; // it fights this hero in the coming enemy phase
-        if (dist(f, G.pos) <= 1) continue;
+        if (dist(f, G.pos) <= 1 || unmoved(G, f)) continue;
         const spot = closestFree(G, G.pos, f, 1);
         if (spot) { const from = { x: f.x, y: f.y }; f.x = spot.x; f.y = spot.y; fx(G, { t: 'move', id: f.id, path: [from, spot], kind: 'pull' }); }
       }
@@ -738,6 +806,7 @@ export function usePower(G, keyName, target, rng) {
         break;
       }
       for (const f of living(G).filter(f => dist(f, at) <= S.radius).sort((a, b) => dist(a, at) - dist(b, at))) {
+        if (unmoved(G, f)) continue;
         const spot = closestFree(G, at, f, 0);
         if (spot && dist(spot, at) < dist(f, at)) { const from = { x: f.x, y: f.y }; f.x = spot.x; f.y = spot.y; fx(G, { t: 'move', id: f.id, path: [from, spot], kind: 'pull' }); }
         pinFoe(G, f);
@@ -788,8 +857,9 @@ export function usePower(G, keyName, target, rng) {
   return ok({ attack: strikes });
 }
 const hitsOf = (p, d) => (p.effects || []).find(e => e.kind === 'areaHit')?.hits ?? d;
+const unmoved = (G, f) => { if (!foeHas(f, 'juggernaut')) return false; fx(G, { t: 'text', id: f.id, text: '⚓ Unmoved', color: '#cfd8e3' }); return true; };
 function pinFoe(G, f) {
-  if (f.dead) return;
+  if (f.dead || unmoved(G, f)) return;
   f.pinned = true;
   fx(G, { t: 'text', id: f.id, text: 'Pinned', color: '#e8c35a' });
 }
@@ -822,6 +892,7 @@ function closestFree(G, goal, unit, near) {
 // Shove a foe up to n squares. Returns true if it was slammed into something (wall, foe, ledge).
 // Into a chasm: minions die, elites lose a share of health and claw back out, bosses stop at the edge.
 function push(G, f, [dx, dy], n, rng, { quiet = false } = {}) {
+  if (unmoved(G, f)) return false;
   const from = { x: f.x, y: f.y };
   let slam = false;
   for (let i = 0; i < n; i++) {
@@ -956,6 +1027,13 @@ export function takeExit(G) {
   if (!exitOpen(G)) return err('Clear the scene first');
   if (dist(G.pos, G.map.exit) > 1) return err('Walk to the stair first'); // one hero reaching it leads the party down
   G.stats.scenes++;
+  if (G.deep) { // the next floor; beyond a boss floor the Rakshasa has his rug out
+    const boss = isBossFloor(G.deep.floor);
+    G.deep.floor++;
+    G.stage = boss ? 'camp' : 'next';
+    if (boss) { for (const h of G.party) { h.downed = false; h.hp = derive(h).maxHp; } G.camp = { open: true }; }
+    return ok({ floor: G.deep.floor });
+  }
   const last = G.scene === G.adv.acts[G.act].scenes.length - 1;
   if (isLastScene(G)) { G.stage = 'victory'; return ok({ victory: true }); }
   if (last) { G.act++; G.scene = 0; G.stage = 'camp'; for (const h of G.party) { h.downed = false; h.hp = derive(h).maxHp; } G.camp = { open: true }; }
@@ -963,18 +1041,20 @@ export function takeExit(G) {
   return ok();
 }
 export function leaveCamp(G) {
-  G.anchor = anchorFor(G); // the new act is sized against the party as it leaves camp
+  if (!G.deep) G.anchor = anchorFor(G); // the new act is sized against the party as it leaves camp (the Deep keeps the party that entered it)
   G.stage = 'next';
   G.camp = null;
 }
 
 // ------------------------------------------------------------------ loot
-function lootLevel(G) { return 1 + 0.18 * sceneIndex(G); }
+// How far down the loot tables the party is: the Deep carries on from where the campaign ended.
+const lootAct = G => (G.deep ? 2 + G.deep.floor / DEEP.bossEvery : G.act);
+function lootLevel(G) { return 1 + 0.18 * (G.deep ? DEEP.lootBase + G.deep.floor * DEEP.lootStep : sceneIndex(G)); }
 function rollRarity(G, rng, floor) {
   let r = randomRarity(rng);
-  const bump = G.act * 0.12;
+  const bump = Math.min(0.6, lootAct(G) * 0.12);
   if (rng() < bump) r = RARITY_ORDER[Math.min(RARITY_ORDER.indexOf(r) + 1, 3)];
-  if (rng() < 0.18 + G.act * 0.06) r = 'set';
+  if (rng() < Math.min(0.4, 0.18 + lootAct(G) * 0.06)) r = 'set';
   if (floor && r !== 'set' && RARITY_ORDER.indexOf(r) < RARITY_ORDER.indexOf(floor)) r = floor;
   return r;
 }
@@ -1180,6 +1260,14 @@ function enemyPhase(G, rng) {
     if (!target) { if (!f.pinned) wander(G, f, rng); continue; }
     withHero(G, target, () => {
       if (!inReach(G, f, G.pos, f.reach, f.fly) && !f.pinned) approach(G, f);
+      if (foeHas(f, 'teleporter') && !f.pinned && !inReach(G, f, G.pos, f.reach, f.fly) && (f.blinked ?? -9) < G.round - 1) {
+        const spot = closestFree(G, G.pos, f, 1), from = { x: f.x, y: f.y };
+        if (spot && inReach(G, spot, G.pos, f.reach, f.fly)) {
+          f.x = spot.x; f.y = spot.y; f.blinked = G.round;
+          announce(G, f, 'teleporter', `It blinks beside ${G.hero.name}.`);
+          fx(G, { t: 'move', id: f.id, path: [from, spot], kind: 'blink' });
+        }
+      }
     });
     // after moving, it strikes its target, or whoever it can reach; Sweeping Blows strike every hero in reach
     const inR = targetable(G).filter(h => inReach(G, f, h.pos, f.reach, f.fly));
@@ -1212,6 +1300,7 @@ function approach(G, f) {
   const end = walk[walk.length - 1];
   f.x = end.x; f.y = end.y;
   fx(G, { t: 'move', id: f.id, path: walk, kind: 'walk' });
+  if (foeHas(f, 'molten')) for (const c of walk.slice(0, -1)) burn(G, c.x, c.y, f);
 }
 function wander(G, f, rng) {
   const nodes = [...reachable(G.map, f, 2, (x, y) => occupied(G, x, y, f)).values()];
@@ -1259,6 +1348,15 @@ function foeAttack(G, f, rng, swept = 1) {
     const lost = -gainEnergy(G, -ENERGY.drown);
     if (lost) announce(G, f, 'drown', `${G.hero.name} loses ${lost} energy.`);
   }
+  if (foeHas(f, 'vampiric') && landed && f.hp < f.maxHp) {
+    const n = Math.min(f.maxHp - f.hp, Math.round(f.maxHp * 0.04 * landed));
+    f.hp += n;
+    fx(G, { t: 'heal', id: f.id, n });
+  }
+  if (foeHas(f, 'jailer') && landed && G.hero.hp > 0) {
+    G.hero.shackled = G.round + 1;
+    announce(G, f, 'jailer', `${G.hero.name} is shackled.`);
+  }
   if (foeHas(f, 'slam') && landed) hurl(G, f, rng);
 }
 // Slam: the hero is hurled 3 squares straight away from the foe.
@@ -1280,7 +1378,31 @@ function hurl(G, f, rng) {
   if (G.pos.x !== from.x || G.pos.y !== from.y) fx(G, { t: 'move', id: G.hero.hid, path: [from, { ...G.pos }], kind: 'push' });
   if (slammed) hurtHero(G, f.damage, { from: f, label: 'Slammed' });
 }
+// End of round: mortar marks that are due explode, fire burns whoever still stands in it, then old hazards go out
+// and every Mortar foe marks the farthest hero for the next End round.
+function hazardsEndRound(G) {
+  const due = (G.hazards || []).filter(z => z.kind === 'mortar' && z.until <= G.round);
+  if (due.length) {
+    for (const c of new Set(due.map(z => z.c || key(z.x, z.y)))) { const [x, y] = c.split(',').map(Number); fx(G, { t: 'burst', at: { x, y }, kind: 'fire', radius: 1 }); }
+    for (const h of standing(G).filter(h => h.pos && !h.pit)) {
+      const z = due.filter(q => q.x === h.pos.x && q.y === h.pos.y).sort((a, b) => b.dmg - a.dmg)[0];
+      if (z && G.stage === 'scene') withHero(G, h, () => { log(G, `☄ ${z.by}'s mortar lands on ${h.name}.`, 'hurt'); hurtHero(G, z.dmg, { label: 'Mortar' }); });
+    }
+  }
+  for (const h of standing(G)) if (G.stage === 'scene' && h.pos) withHero(G, h, () => scorch(G));
+  G.hazards = (G.hazards || []).filter(z => z.until > G.round);
+  if (G.stage !== 'scene') return;
+  for (const f of living(G).filter(f => foeHas(f, 'mortar'))) {
+    const far = targetable(G).filter(h => dist(h.pos, f) >= 3).sort((a, b) => dist(b.pos, f) - dist(a.pos, f))[0];
+    if (!far) continue;
+    announce(G, f, 'mortar', `It marks the ground around ${far.name}: move before the next End round.`);
+    fx(G, { t: 'bolt', from: { x: f.x, y: f.y }, to: { ...far.pos }, cls: 'arrow' });
+    for (let y = far.pos.y - 1; y <= far.pos.y + 1; y++) for (let x = far.pos.x - 1; x <= far.pos.x + 1; x++) lay(G, x, y, 'mortar', f, f.damage, key(far.pos.x, far.pos.y));
+  }
+}
 function endRound(G, rng) {
+  hazardsEndRound(G);
+  if (G.stage !== 'scene') return;
   for (const f of living(G)) {
     f.pinned = false;
     if (foeHas(f, 'regen') && f.hp < f.maxHp) {
@@ -1314,6 +1436,7 @@ function endRound(G, rng) {
   for (const h of standing(G)) { // regen tapers: at or above half your max you gain half your Energy per Round
     const epr = energyPerRound(h), gain = h.energy >= derive(h).maxEnergy / 2 ? Math.floor(epr / 2) : epr;
     e = withHero(G, h, () => gainEnergy(G, gain, true)); h.turn = freshTurnFor(h);
+    if (h.shackled === G.round) { h.turn.move = 0; fx(G, { t: 'text', id: h.hid, text: '⛓ Shackled', color: '#cfd8e3' }); }
   }
   for (const h of G.party) if (h.hp <= 0) h.turn = { move: 0, acted: 'down', ware: true };
   // start the round with the first hero still standing
@@ -1323,8 +1446,12 @@ function endRound(G, rng) {
 }
 
 // ------------------------------------------------------------------ retry
+// In the Deep rising again costs Favour, and the price doubles each time.
 export function retryScene(G, rng) {
+  if (!canRise(G)) return err(`Rising again costs ${riseCost(G)} Favour`);
+  const cost = riseCost(G);
   const cp = JSON.parse(G.checkpoint);
+  if (G.deep) { cp.favour -= cost; G.deep.rises++; }
   Object.assign(G, { party: cp.party, bag: cp.bag, favour: cp.favour, wares: cp.wares, act: cp.act, scene: cp.scene, anchor: cp.anchor, stats: cp.stats });
   for (const h of G.party) { h.downed = false; h.hp = derive(h).maxHp; h.energy = Math.max(h.energy, 30); }
   G.log = [];

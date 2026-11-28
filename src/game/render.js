@@ -4,6 +4,7 @@ import { A, heroSheet, heroSheetName } from './assets.js';
 import { tile, key } from './grid.js';
 import { HERO_COLOR } from './content.js';
 import { derive } from '../ledger/engine.js';
+import { AFFIXES } from './deep.js';
 
 export const HW = 64, HH = 32, EH = 30, DEPTH = 3; // Kenney floors are 2:1 diamonds: 128 × 64
 // Only full-width wall pieces, so the back walls read as one continuous run (no lone pillars or collapsed gaps).
@@ -275,9 +276,9 @@ export class View {
       setTimeout(() => { this.shake = 0.9; }, 450);
       return this.wait(0.55);
     }
-    const colors = { quake: '#c9a77a', circle: '#5fd3c4', well: '#9b6bff', smoke: '#6c6680', throes: '#7bd35a' };
-    this.vfx.push({ kind: 'ring', c, r, color: colors[e.kind] || '#fff', t: 0, dur: e.kind === 'circle' ? 0.9 : 0.6, fill: e.kind === 'smoke' || e.kind === 'throes' });
-    if (e.kind === 'quake' || e.kind === 'throes') this.shake = 0.7;
+    const colors = { quake: '#c9a77a', circle: '#5fd3c4', well: '#9b6bff', smoke: '#6c6680', throes: '#7bd35a', fire: '#ff8a3d' };
+    this.vfx.push({ kind: 'ring', c, r, color: colors[e.kind] || '#fff', t: 0, dur: e.kind === 'circle' ? 0.9 : 0.6, fill: e.kind === 'smoke' || e.kind === 'throes' || e.kind === 'fire' });
+    if (e.kind === 'quake' || e.kind === 'throes' || e.kind === 'fire') this.shake = 0.7;
     if (e.kind === 'smoke') for (let i = 0; i < 3; i++) this.puff({ x: e.at.x + (Math.random() - 0.5), y: e.at.y + (Math.random() - 0.5), e: this.elev(e.at.x, e.at.y) }, '#6c6680');
     return this.wait(0.3);
   }
@@ -312,6 +313,7 @@ export class View {
       for (let x = Math.max(0, s - m.h + 1); x <= Math.min(s, m.w - 1); x++) {
         const y = s - x, t = tile(m, x, y);
         this.drawTile(x, y, t); // floor, then this square's back walls, then its prop
+        for (const z of G.hazards || []) if (z.x === x && z.y === y) this.drawHazard(z, t);
         const list = at.get(key(x, y));
         if (list) for (const d of list.sort((p, q) => p.x + p.y - q.x - q.y)) this.drawUnit(d);
       }
@@ -460,6 +462,25 @@ export class View {
       g.restore();
     }
   }
+  // Ground hazards: fire flickers orange; a mortar mark is a red ring that tightens as its End round comes.
+  drawHazard(z, t) {
+    const g = this.g, c = this.iso(z.x, z.y, t.e), k = 0.5 + 0.5 * Math.sin(this.time * 7 + z.x * 1.7 + z.y * 2.3);
+    g.save();
+    if (z.kind === 'fire') {
+      this.face([c.x - HW * 0.92, c.y, c.x, c.y - HH * 0.92, c.x + HW * 0.92, c.y, c.x, c.y + HH * 0.92], `rgba(255,${110 + Math.round(60 * k)},30,${0.34 + 0.16 * k})`);
+      g.fillStyle = `rgba(255,220,120,${0.5 + 0.3 * k})`;
+      for (let i = 0; i < 3; i++) { // little tongues of flame
+        const fx = c.x + (i - 1) * 22 + Math.sin(this.time * 3 + i + z.x) * 4, fh = 12 + 8 * Math.abs(Math.sin(this.time * 6 + i * 2 + z.y));
+        g.beginPath(); g.moveTo(fx - 5, c.y + 2); g.quadraticCurveTo(fx, c.y - fh * 1.6, fx + 5, c.y + 2); g.closePath(); g.fill();
+      }
+    } else {
+      const due = z.until <= this.G.round;
+      this.face([c.x - HW * 0.92, c.y, c.x, c.y - HH * 0.92, c.x + HW * 0.92, c.y, c.x, c.y + HH * 0.92], `rgba(220,40,30,${(due ? 0.3 : 0.16) + 0.1 * k})`);
+      g.strokeStyle = `rgba(255,90,70,${0.6 + 0.4 * k})`; g.lineWidth = 2.5; g.setLineDash([6, 5]); g.lineDashOffset = this.time * 14;
+      g.beginPath(); g.ellipse(c.x, c.y, HW * (due ? 0.42 : 0.6), HH * (due ? 0.42 : 0.6), 0, 0, 7); g.stroke();
+    }
+    g.restore();
+  }
   drawZone() {
     const z = this.G.zone; if (!z || z.round !== this.G.round) return;
     const c = this.iso(z.x, z.y, this.elev(z.x, z.y)), g = this.g;
@@ -528,7 +549,7 @@ export class View {
       g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(c.x - w / 2 - 1, top - 1, w + 2, big ? 7 : 5);
       g.fillStyle = u.type === 'boss' ? '#d8352a' : u.type === 'elite' ? '#e8902a' : '#c44';
       g.fillRect(c.x - w / 2, top, w * Math.max(0, hp / u.maxHp), big ? 5 : 3);
-      const badges = [u.pinned && '📌', u.enraged && '♨', u.brand && 'ᛟ'].filter(Boolean).join('');
+      const badges = [...(u.abilities || []).map(k => AFFIXES[k]?.icon), u.pinned && '📌', u.enraged && '♨', u.brand && 'ᛟ'].filter(Boolean).join('');
       if (big || badges) {
         g.font = '600 11px "Cinzel", Georgia, serif'; g.textAlign = 'center';
         g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.8)';
@@ -549,7 +570,7 @@ export class View {
         g.font = `${active ? 700 : 600} 11px "Cinzel", Georgia, serif`; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.85)';
         g.strokeText(H.name, c.x, top - 16); g.fillStyle = active ? '#fff6d0' : HERO_COLOR[H.cls]; g.fillText(H.name, c.x, top - 16);
       }
-      const badges = [H.hp <= 0 && '✖ down', H.hidden && '👁', H.pit && '🕳', ward > 0 && `🛡${fmt(ward)}`].filter(Boolean).join(' ');
+      const badges = [H.hp <= 0 && '✖ down', H.hidden && '👁', H.pit && '🕳', H.shackled === G.round && G.stage === 'scene' && !G.cleared && '⛓', ward > 0 && `🛡${fmt(ward)}`].filter(Boolean).join(' ');
       if (badges) { g.font = '700 13px sans-serif'; g.textAlign = 'center'; g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.85)'; g.strokeText(badges, c.x, top); g.fillStyle = '#f3d98e'; g.fillText(badges, c.x, top); }
     }
   }

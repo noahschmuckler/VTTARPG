@@ -347,3 +347,179 @@ test('Hammer of the Deep: slam hits all beside, throw sends hits through foes (n
   assert.ok(R.usePower(H, 'recall', { ids: [ally.hid] }, R2).ok);
   assert.ok(H.foes[0].hp < 9000, 'the rune burst hit the foe beside the new square');
 });
+
+// ------------------------------------------------------------------ the Deep and elite affixes
+import { deepScene, deepPressure, affixCount, rollAffixes, AFFIXES } from '../src/game/deep.js';
+import { rosterFor } from '../src/game/content.js';
+
+// A bare arena for affix tests: the hero at the start, no foes but the ones placed.
+function bare(cls = 'ironclad', seed = 5) {
+  const rng = rngFrom(seed), G = R.newRun('Bo', cls, rng);
+  R.startScene(G, rng);
+  G.foes = []; G.waves = [{ due: 99, spawns: [] }]; // a pending wave keeps the scene from clearing
+  for (const t of G.map.tiles) Object.assign(t, { e: 0, kind: 'floor', rough: false, prop: null });
+  G.pos = { x: 8, y: 8 };
+  const foe = (x, y, abilities = [], extra = {}) => { const f = { id: `t${G.foes.length}`, name: 'Orc Brute', type: 'elite', x, y, hp: 50000, maxHp: 50000, armor: 0, damage: 200, attacks: 2, move: 4, reach: 1, abilities, ...extra }; G.foes.push(f); return f; };
+  return { G, rng, foe };
+}
+
+test('the Deep: floors follow the Gate, grow harder, bosses every fifth floor with a camp, rising costs Favour', () => {
+  const rng = rngFrom(11), G = R.newRun([{ cls: 'ironclad' }, { cls: 'ranger' }], rng);
+  assert.ok(!R.enterDeep(G).ok, 'not before the Gate is shut');
+  G.stage = 'victory';
+  assert.ok(R.enterDeep(G).ok);
+  R.startScene(G, rng);
+  assert.equal(R.deepFloor(G), 1);
+  assert.match(R.sceneDef(G).name, /^Floor 1 · /);
+  assert.ok(G.foes.some(f => f.type === 'elite' && f.abilities.length === 1), 'floor 1 has an elite with one affix');
+  // walk the floors: each is a scene of its own, the fifth is a boss and the Rakshasa follows it
+  for (let floor = 1; floor <= 5; floor++) {
+    if (floor > 1) R.startScene(G, rng);
+    assert.equal(G.pressure, deepPressure(floor));
+    if (floor === 5) assert.ok(G.foes.some(f => f.type === 'boss' && f.abilities.length === affixCount(5, true)));
+    G.foes = []; G.waves = []; G.cleared = true; G.pos = { ...G.map.exit };
+    assert.ok(R.takeExit(G).ok);
+    assert.equal(G.stage, floor === 5 ? 'camp' : 'next');
+  }
+  assert.equal(R.deepCleared(G), 5);
+  const anchor = G.anchor;
+  R.leaveCamp(G);
+  assert.equal(G.anchor, anchor, 'the Deep stays sized against the party that entered it');
+  // rising again: 3 Favour, then 6; nothing when the purse is empty
+  R.startScene(G, rng);
+  G.favour = 10;
+  assert.equal(R.riseCost(G), 3);
+  R.startScene(G, rng); // the checkpoint holds the purse as the floor began
+  assert.ok(R.retryScene(G, rng));
+  assert.equal(G.favour, 7); assert.equal(R.riseCost(G), 6); assert.equal(R.deepFloor(G), 6);
+  R.retryScene(G, rng);
+  assert.equal(G.favour, 1);
+  assert.ok(!R.canRise(G));
+  assert.equal(R.retryScene(G, rng).ok, false);
+  // deeper floors: more affixes, bigger foes, the same number of minions
+  assert.equal(affixCount(3), 1); assert.equal(affixCount(4), 2); assert.equal(affixCount(10), 3); assert.equal(affixCount(20, true), 4);
+  const sc = deepScene(20, rngFrom(3));
+  assert.ok(sc.pressure <= R.DEEP.minionCap && sc.scale > 1 && sc.bosses.length === 1);
+  assert.equal(rosterFor(sc.bosses[0].name).sprite, rosterFor(sc.bosses[0].name.split(' ').slice(1).join(' ')).sprite, 'an affixed name keeps its sprite');
+  assert.equal(new Set(rollAffixes(rngFrom(1), 8, [], { ledger: false })).size, Object.keys(AFFIXES).length);
+});
+
+test('the bot can play floors of the Deep with every affix in the mix', () => {
+  for (const seed of [21, 22, 23]) {
+    const rng = rngFrom(seed), G = R.newRun([{ cls: 'ironclad' }, { cls: 'ranger' }, { cls: 'runepriest' }], rng);
+    G.stage = 'victory'; R.enterDeep(G);
+    for (let n = 0; n < 8; n++) {
+      R.startScene(G, rng);
+      const r = playScene(G, rng);
+      assert.ok(['clear', 'dead'].includes(r), `seed ${seed} floor ${R.deepFloor(G)}: ${r}`);
+      if (r !== 'clear') break;
+      if (G.stage === 'camp') R.leaveCamp(G);
+    }
+    assert.ok(R.deepCleared(G) >= 1, `seed ${seed}: cleared a floor`);
+  }
+});
+
+test('campaign elites roll a grid affix from Act II on', () => {
+  const rng = rngFrom(9), G = R.newRun('Bo', 'ironclad', rng);
+  G.act = 1; G.scene = 1; // The Den: two elites
+  R.startScene(G, rng);
+  const elites = G.foes.filter(f => f.type === 'elite');
+  assert.equal(elites.length, 2);
+  for (const f of elites) assert.ok(f.abilities.some(k => AFFIXES[k]), `${f.name} has an affix`);
+  G.act = 0; G.scene = 1;
+  R.startScene(G, rng);
+  assert.ok(G.foes.filter(f => f.type === 'elite').every(f => !f.abilities.some(k => AFFIXES[k])), 'Act I is as written');
+});
+
+test('affixes: Molten trails and bursts, fire burns on entering and at End round', () => {
+  const { G, rng, foe } = bare();
+  const f = foe(2, 8, ['molten']);
+  R.endTurn(G, rng); // it walks 4 squares toward the hero, leaving fire behind
+  assert.equal(f.x, 6);
+  assert.ok(R.hazardAt(G, 2, 8, 'fire') && R.hazardAt(G, 5, 8, 'fire') && !R.hazardAt(G, 6, 8, 'fire'));
+  G.foes = []; foe(1, 1, []); // out of the way
+  G.pos = { x: 4, y: 7 }; G.hero.hp = R.heroStats(G).maxHp; G.hero.ward = 0;
+  const hp = G.hero.hp;
+  assert.equal(R.fireOn(G, [{ x: 4, y: 7 }, { x: 4, y: 8 }]), 1);
+  R.moveHero(G, 4, 8, rng);
+  assert.ok(G.hero.hp < hp, 'stepping into fire burns');
+  const hp2 = G.hero.hp;
+  R.endTurn(G, rng); // round 2 ends: still standing in it, and the fire (laid in round 1) goes out
+  assert.ok(G.hero.hp < hp2, 'ending the round in fire burns');
+  assert.ok(!R.hazardAt(G, 4, 8, 'fire'));
+  // death burst
+  const m = foe(8, 9, ['molten'], { hp: 1 });
+  G.pos = { x: 8, y: 8 }; G.strike = { hits: 1, crits: 0, minion: 0, mult: 1 }; G.turn.acted = 'attack';
+  R.spend(G, m.id, rng);
+  assert.ok(m.dead && R.hazardAt(G, 8, 8, 'fire') && R.hazardAt(G, 9, 10, 'fire'));
+});
+
+test('affixes: Mortar marks the far hero and explodes a round later; walking off avoids it', () => {
+  const { G, rng, foe } = bare();
+  const f = foe(1, 8, ['mortar'], { pinned: true, move: 0 });
+  R.endTurn(G, rng);
+  assert.ok(R.hazardAt(G, 8, 8, 'mortar') && R.hazardAt(G, 9, 9, 'mortar') && !R.hazardAt(G, 10, 8, 'mortar'));
+  const hp = G.hero.hp;
+  R.moveHero(G, 11, 8, rng);
+  f.move = 0;
+  R.endTurn(G, rng);
+  assert.equal(G.hero.hp, hp, 'out of the blast');
+  assert.ok(!R.hazardAt(G, 8, 8, 'mortar'), 'the old marks are spent');
+  assert.ok(R.hazardAt(G, 11, 8, 'mortar'), 'and new ones follow the hero');
+  R.endTurn(G, rng);
+  assert.ok(G.hero.hp < hp, 'standing on the marks is not');
+});
+
+test('affixes: Jailer shackles, Vampiric heals, Teleporter blinks, Swift runs', () => {
+  const { G, rng, foe } = bare();
+  const f = foe(8, 7, ['jailer', 'vampiric'], { attacks: 8, damage: 40, hp: 20000 });
+  R.endTurn(G, rng);
+  assert.equal(G.hero.shackled, G.round);
+  assert.equal(G.turn.move, 0, 'no walking');
+  assert.ok(f.hp > 20000, 'healed by its blows');
+  R.sprint(G);
+  assert.ok(G.turn.move > 0, 'Sprint breaks the shackles');
+  R.endTurn(G, rng);
+  G.foes = [];
+  const t = foe(0, 0, ['teleporter'], { move: 1 });
+  G.pos = { x: 12, y: 12 };
+  R.endTurn(G, rng);
+  assert.equal(dist(t, G.pos), 1, 'it blinked beside the hero');
+  G.pos = { x: 2, y: 2 }; t.x = 14; t.y = 14;
+  R.endTurn(G, rng);
+  assert.ok(dist(t, G.pos) > 1, 'but not two rounds running');
+  const rng2 = rngFrom(4), G2 = R.newRun('Bo', 'ironclad', rng2);
+  G2.stage = 'victory'; R.enterDeep(G2);
+  for (let i = 0; i < 40 && !G2.foes?.some(q => q.abilities.includes('swift')); i++) { G2.deep.built = 0; R.startScene(G2, rng2); }
+  const sw = G2.foes.find(q => q.abilities.includes('swift'));
+  assert.equal(sw.move, rosterFor(sw.name).move + 3);
+});
+
+test('affixes: Shielding covers its neighbours, Juggernaut will not be moved or pinned', () => {
+  const { G, rng, foe } = bare('ironclad');
+  foe(9, 9, ['shielding']);
+  const big = foe(9, 8, []), far = foe(8, 5, []);
+  G.foes.push({ id: 'm1', name: 'Orc Grunt', type: 'minion', x: 8, y: 9, hp: 1, maxHp: 1, armor: 0, damage: 60, attacks: 1, move: 4, reach: 1, abilities: [] });
+  G.strike = { hits: 4, crits: 0, minion: 0, mult: 1 }; G.turn.acted = 'attack';
+  const dmg = R.heroStats(G).damage;
+  R.spend(G, 'm1', rng);
+  assert.ok(!G.foes.find(f => f.id === 'm1').dead, 'the first hit is shrugged off');
+  R.spend(G, 'm1', rng);
+  assert.ok(G.foes.find(f => f.id === 'm1').dead, 'the second lands');
+  R.spend(G, big.id, rng);
+  assert.equal(big.hp, 50000 - Math.round(dmg / 2), 'a shielded elite takes half');
+  far.x = 8; far.y = 7; // 2 from the shielder is covered; move it out to 3
+  far.x = 7; far.y = 7; far.y = 6; G.pos = { x: 7, y: 7 };
+  R.spend(G, far.id, rng);
+  assert.equal(far.hp, 50000 - dmg, 'out of the aura: full damage');
+  // Juggernaut: Hammer of the Deep (strike) knocks back and pins; not this one
+  const P = bare('runepriest');
+  const j = P.foe(8, 7, ['juggernaut']), n = P.foe(9, 8, []);
+  P.G.hero.energy = 200;
+  const hammer = R.powerList(P.G).find(p => p.key === 'hammer');
+  assert.ok(R.usePower(P.G, hammer.key, { ids: [j.id] }, P.rng).ok);
+  assert.deepEqual([j.x, j.y, !!j.pinned], [8, 7, false]);
+  P.G.turn.acted = null;
+  assert.ok(R.usePower(P.G, hammer.key, { ids: [n.id] }, P.rng).ok);
+  assert.ok(n.x > 9 && n.pinned, 'an ordinary elite flies');
+});
