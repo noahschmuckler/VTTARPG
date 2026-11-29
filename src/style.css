@@ -259,6 +259,7 @@ kbd { font: 11px var(--sans); padding: 0 4px; border: 1px solid var(--edge); bor
 .cls .badge { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; background: var(--brass); color: #1a1408; font: 700 14px var(--serif); display: grid; place-items: center; }
 .cls .badge:empty { display: none; }
 .pick-help { color: var(--dim); margin: 0 0 10px; }
+.deepopen { display: table; margin: 10px auto 2px; padding: 5px 14px; border: 1px solid var(--brass2); border-radius: 16px; color: var(--dim); font-size: 13px; text-align: center; background: rgba(120, 60, 200, .16); box-shadow: 0 0 14px rgba(150, 90, 240, .35); } .deepopen b { color: var(--brass2); margin-right: 6px; white-space: nowrap; }
 .deepbest { text-align: center; color: var(--dim); margin: 8px 0 2px; } .deepbest b { color: var(--brass2); }
 #partyNames { color: var(--ink); font-size: 13px; text-align: left; flex: 1; max-width: 560px; }
 .tabs.heroes { align-items: center; color: var(--dim); font-size: 13px; }

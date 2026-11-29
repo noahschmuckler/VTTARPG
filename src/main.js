@@ -161,6 +161,7 @@ function titleScreen() {
   const p = modal(`<div class="title-screen">
     <h1 class="logo">Delvers' Descent</h1>
     <div class="tag">Lead a party down to the Eighth Gate · turn-based tactics on the Delvers' Ledger rules</div>
+    <div class="deepopen" title="Shut the Eighth Gate, then choose Descend into the Deep"><b>▼ The Deep is open</b> Beat the Gatekeeper, then go on down: endless floors, each harder than the last</div>
     <p class="pick-help">Tap callings to add them to your party (1 to ${R.SOLO.maxParty}); tap again to remove. You control every hero.</p>
     <div class="classes">${cards}</div>
     <div class="name-row"><span id="partyNames"></span><button class="primary" id="go">Begin the descent</button></div>
